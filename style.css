@@ -46,12 +46,13 @@ nav {
   width: 48%;
   margin: 0;
   gap: 0.08rem;
-  align-items: stretch;
+  align-items: flex-end;
   opacity: 0;
   animation: menu-fade 0.8s cubic-bezier(0.33, 1, 0.68, 1) 0.28s forwards;
 }
 .home nav a {
-  display: block;
+  display: inline-block;
+  width: max-content;
   text-align: right;
   font-size: clamp(0.7rem, 2.4vw, 0.88rem);
   line-height: 1.15;
