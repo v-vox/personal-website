@@ -5,14 +5,14 @@ const pondSettings = {
   thickness: 0.5,
 };
 
-const SOLVER_ITERS = 4;
+const SOLVER_ITERS = 3;
 const HOLD_ITERS = 12;
 const CORRECT_ITERS = 3;
 const RESTITUTION = 0.08;
 const WALL_BOUNCE = 0.72;
 const SLOP = 0.35;
 const CORRECT_PERCENT = 0.8;
-const SIMPLIFY_RADIUS = 0.28;
+const SIMPLIFY_RADIUS = 0.08;
 const PAIR_MARGIN = 12;
 const MAX_DRAG_SPEED = 16000;
 
@@ -133,7 +133,7 @@ function buildColliders(object) {
   for (const circle of object.circles) {
     colliders.push({ kind: "circle", x: circle[0], y: -circle[1], r: radius });
   }
-  const epsilon = Math.max(1.2, radius * SIMPLIFY_RADIUS);
+  const epsilon = Math.max(0.7, radius * SIMPLIFY_RADIUS);
   for (const chain of chainsFromCapsules(object.capsules)) {
     const flipped = chain.map((point) => [point[0], -point[1]]);
     const simple = simplifyChain(flipped, epsilon);
@@ -153,6 +153,7 @@ function buildColliders(object) {
 
 function colliderArea(collider) {
   if (collider.kind === "circle") return Math.PI * collider.r * collider.r;
+  if (collider.kind === "poly") return Math.abs(polyArea(collider.verts));
   const length = dist(collider.x1, collider.y1, collider.x2, collider.y2);
   return 2 * collider.r * length + Math.PI * collider.r * collider.r;
 }
@@ -160,6 +161,17 @@ function colliderArea(collider) {
 function makeWorldCollider(local) {
   if (local.kind === "circle") {
     return { kind: "circle", x: 0, y: 0, r: local.r, minX: 0, minY: 0, maxX: 0, maxY: 0 };
+  }
+  if (local.kind === "poly") {
+    return {
+      kind: "poly",
+      verts: local.verts.map((point) => [point[0], point[1]]),
+      r: 0,
+      minX: 0,
+      minY: 0,
+      maxX: 0,
+      maxY: 0,
+    };
   }
   return {
     kind: "capsule",
@@ -177,7 +189,7 @@ function makeWorldCollider(local) {
 
 function makeBody(object, pose) {
   const scale = pose.scale;
-  const colliders = buildColliders(object).map((collider) => {
+  const pickColliders = buildColliders(object).map((collider) => {
     if (collider.kind === "circle") {
       return { kind: "circle", x: collider.x * scale, y: collider.y * scale, r: collider.r * scale };
     }
@@ -190,9 +202,15 @@ function makeBody(object, pose) {
       r: collider.r * scale,
     };
   });
+  const samples = hullSamples(pickColliders);
+  const hull = concaveHull(samples, Math.max(18, (pickColliders[0] ? pickColliders[0].r : 16) * 1.6));
+  const convex = limitHull(convexHull(samples), 10);
+  const colliders = hull.length >= 3
+    ? [{ kind: "poly", verts: hull.map((point) => [point[0], point[1]]), r: 0 }]
+    : pickColliders;
   let mass = 0;
   let inertia = 0;
-  for (const collider of colliders) {
+  for (const collider of pickColliders) {
     const area = colliderArea(collider);
     mass += area;
     if (collider.kind === "circle") {
@@ -223,7 +241,18 @@ function makeBody(object, pose) {
     invInertia: 1 / inertia,
     colliders,
     world: colliders.map(makeWorldCollider),
+    pickColliders,
+    pickWorld: pickColliders.map(makeWorldCollider),
+    hull,
+    convex,
+    worldHull: [],
+    worldConvex: [],
+    hullBox: { minX: 0, minY: 0, maxX: 0, maxY: 0 },
+    boundR: 0,
     aabb: { minX: 0, minY: 0, maxX: 0, maxY: 0 },
+    pickSyncX: NaN,
+    pickSyncY: NaN,
+    pickSyncAngle: NaN,
     held: false,
     dragTargetX: pose.x,
     dragTargetY: pose.y,
@@ -257,6 +286,25 @@ function syncBody(body) {
       world.minY = y - local.r;
       world.maxX = x + local.r;
       world.maxY = y + local.r;
+    } else if (local.kind === "poly") {
+      let pMinX = Infinity;
+      let pMinY = Infinity;
+      let pMaxX = -Infinity;
+      let pMaxY = -Infinity;
+      for (let v = 0; v < local.verts.length; v++) {
+        const x = body.x + c * local.verts[v][0] - s * local.verts[v][1];
+        const y = body.y + s * local.verts[v][0] + c * local.verts[v][1];
+        world.verts[v][0] = x;
+        world.verts[v][1] = y;
+        if (x < pMinX) pMinX = x;
+        if (y < pMinY) pMinY = y;
+        if (x > pMaxX) pMaxX = x;
+        if (y > pMaxY) pMaxY = y;
+      }
+      world.minX = pMinX;
+      world.minY = pMinY;
+      world.maxX = pMaxX;
+      world.maxY = pMaxY;
     } else {
       const x1 = body.x + c * local.x1 - s * local.y1;
       const y1 = body.y + s * local.x1 + c * local.y1;
@@ -280,9 +328,68 @@ function syncBody(body) {
   body.aabb.minY = minY;
   body.aabb.maxX = maxX;
   body.aabb.maxY = maxY;
+  body.boundR = Math.hypot(Math.max(Math.abs(minX - body.x), Math.abs(maxX - body.x)), Math.max(Math.abs(minY - body.y), Math.abs(maxY - body.y)));
+  if (body.worldHull.length !== body.hull.length) {
+    body.worldHull = body.hull.map((point) => [point[0], point[1]]);
+  }
+  if (body.worldConvex.length !== body.convex.length) {
+    body.worldConvex = body.convex.map((point) => [point[0], point[1]]);
+  }
+  let hMinX = Infinity;
+  let hMinY = Infinity;
+  let hMaxX = -Infinity;
+  let hMaxY = -Infinity;
+  for (let i = 0; i < body.hull.length; i++) {
+    const x = body.x + c * body.hull[i][0] - s * body.hull[i][1];
+    const y = body.y + s * body.hull[i][0] + c * body.hull[i][1];
+    body.worldHull[i][0] = x;
+    body.worldHull[i][1] = y;
+    if (x < hMinX) hMinX = x;
+    if (y < hMinY) hMinY = y;
+    if (x > hMaxX) hMaxX = x;
+    if (y > hMaxY) hMaxY = y;
+  }
+  if (body.hull.length >= 3) {
+    body.hullBox.minX = hMinX;
+    body.hullBox.minY = hMinY;
+    body.hullBox.maxX = hMaxX;
+    body.hullBox.maxY = hMaxY;
+  } else {
+    body.hullBox.minX = minX;
+    body.hullBox.minY = minY;
+    body.hullBox.maxX = maxX;
+    body.hullBox.maxY = maxY;
+  }
+  for (let i = 0; i < body.convex.length; i++) {
+    body.worldConvex[i][0] = body.x + c * body.convex[i][0] - s * body.convex[i][1];
+    body.worldConvex[i][1] = body.y + s * body.convex[i][0] + c * body.convex[i][1];
+  }
   body.syncX = body.x;
   body.syncY = body.y;
   body.syncAngle = body.angle;
+}
+
+function syncPick(body) {
+  syncBody(body);
+  if (body.pickSyncX === body.x && body.pickSyncY === body.y && body.pickSyncAngle === body.angle) return;
+  const c = Math.cos(body.angle);
+  const s = Math.sin(body.angle);
+  for (let i = 0; i < body.pickColliders.length; i++) {
+    const local = body.pickColliders[i];
+    const world = body.pickWorld[i];
+    if (local.kind === "circle") {
+      world.x = body.x + c * local.x - s * local.y;
+      world.y = body.y + s * local.x + c * local.y;
+    } else {
+      world.x1 = body.x + c * local.x1 - s * local.y1;
+      world.y1 = body.y + s * local.x1 + c * local.y1;
+      world.x2 = body.x + c * local.x2 - s * local.y2;
+      world.y2 = body.y + s * local.x2 + c * local.y2;
+    }
+  }
+  body.pickSyncX = body.x;
+  body.pickSyncY = body.y;
+  body.pickSyncAngle = body.angle;
 }
 
 function bodyAabb(body) {
@@ -297,6 +404,317 @@ function aabbOverlap(a, b, margin = 0) {
     a.minY <= b.maxY + margin &&
     a.maxY + margin >= b.minY
   );
+}
+
+function cross(ax, ay, bx, by, cx, cy) {
+  return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+}
+
+function convexHull(points) {
+  const pts = points
+    .map((point) => [point[0], point[1]])
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  if (pts.length <= 2) return pts;
+  const lower = [];
+  for (const point of pts) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2][0], lower[lower.length - 2][1], lower[lower.length - 1][0], lower[lower.length - 1][1], point[0], point[1]) <= 0) {
+      lower.pop();
+    }
+    lower.push(point);
+  }
+  const upper = [];
+  for (let i = pts.length - 1; i >= 0; i--) {
+    const point = pts[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2][0], upper[upper.length - 2][1], upper[upper.length - 1][0], upper[upper.length - 1][1], point[0], point[1]) <= 0) {
+      upper.pop();
+    }
+    upper.push(point);
+  }
+  lower.pop();
+  upper.pop();
+  return lower.concat(upper);
+}
+
+function concaveHull(points, maxEdge) {
+  const hull = limitHull(convexHull(points), 14);
+  if (hull.length < 3) return hull;
+  const used = new Set(hull.map((point) => point[0] + "," + point[1]));
+  let changed = true;
+  while (changed && hull.length < 18) {
+    changed = false;
+    for (let i = 0; i < hull.length; i++) {
+      const a = hull[i];
+      const b = hull[(i + 1) % hull.length];
+      const edge = dist(a[0], a[1], b[0], b[1]);
+      if (edge <= maxEdge) continue;
+      let best = null;
+      let bestDist = edge * 0.45;
+      for (const point of points) {
+        const key = point[0] + "," + point[1];
+        if (used.has(key)) continue;
+        const q = closestPointOnSegment(a[0], a[1], b[0], b[1], point[0], point[1]);
+        const d = dist(point[0], point[1], q[0], q[1]);
+        if (d >= bestDist) continue;
+        const side = cross(a[0], a[1], b[0], b[1], point[0], point[1]);
+        if (side <= 0) continue;
+        best = point;
+        bestDist = d;
+      }
+      if (!best) continue;
+      hull.splice(i + 1, 0, [best[0], best[1]]);
+      used.add(best[0] + "," + best[1]);
+      changed = true;
+      break;
+    }
+  }
+  return hull;
+}
+
+function hullSamples(colliders) {
+  const points = [];
+  for (const collider of colliders) {
+    if (collider.kind === "circle") {
+      for (let i = 0; i < 8; i++) {
+        const angle = (i / 8) * Math.PI * 2;
+        points.push([
+          collider.x + Math.cos(angle) * collider.r,
+          collider.y + Math.sin(angle) * collider.r,
+        ]);
+      }
+      continue;
+    }
+    const dx = collider.x2 - collider.x1;
+    const dy = collider.y2 - collider.y1;
+    const length = Math.hypot(dx, dy) || 1;
+    const nx = (-dy / length) * collider.r;
+    const ny = (dx / length) * collider.r;
+    points.push(
+      [collider.x1 + nx, collider.y1 + ny],
+      [collider.x1 - nx, collider.y1 - ny],
+      [collider.x2 + nx, collider.y2 + ny],
+      [collider.x2 - nx, collider.y2 - ny],
+      [collider.x1 - (dx / length) * collider.r, collider.y1 - (dy / length) * collider.r],
+      [collider.x2 + (dx / length) * collider.r, collider.y2 + (dy / length) * collider.r]
+    );
+  }
+  return points;
+}
+
+function buildHull(colliders) {
+  const radius = colliders.length ? colliders[0].r : 16;
+  return concaveHull(hullSamples(colliders), Math.max(18, radius * 1.6));
+}
+
+function limitHull(hull, maxVerts) {
+  if (hull.length <= maxVerts) return hull;
+  const out = [];
+  for (let i = 0; i < maxVerts; i++) {
+    out.push(hull[Math.round((i * hull.length) / maxVerts) % hull.length]);
+  }
+  return out;
+}
+
+function polyArea(poly) {
+  let area = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % poly.length];
+    area += a[0] * b[1] - b[0] * a[1];
+  }
+  return area * 0.5;
+}
+
+function ensureCCW(poly) {
+  return polyArea(poly) < 0 ? poly.slice().reverse() : poly.map((point) => [point[0], point[1]]);
+}
+
+function pointInTriangle(px, py, a, b, c) {
+  const c1 = cross(a[0], a[1], b[0], b[1], px, py);
+  const c2 = cross(b[0], b[1], c[0], c[1], px, py);
+  const c3 = cross(c[0], c[1], a[0], a[1], px, py);
+  return c1 >= 0 && c2 >= 0 && c3 >= 0;
+}
+
+function earClip(poly) {
+  const verts = ensureCCW(poly);
+  const triangles = [];
+  let guard = 0;
+  while (verts.length > 3 && guard++ < 64) {
+    let clipped = false;
+    for (let i = 0; i < verts.length; i++) {
+      const prev = verts[(i + verts.length - 1) % verts.length];
+      const curr = verts[i];
+      const next = verts[(i + 1) % verts.length];
+      if (cross(prev[0], prev[1], curr[0], curr[1], next[0], next[1]) <= 0) continue;
+      let blocked = false;
+      for (let j = 0; j < verts.length; j++) {
+        if (j === i || j === (i + verts.length - 1) % verts.length || j === (i + 1) % verts.length) continue;
+        if (pointInTriangle(verts[j][0], verts[j][1], prev, curr, next)) {
+          blocked = true;
+          break;
+        }
+      }
+      if (blocked) continue;
+      triangles.push([prev, curr, next]);
+      verts.splice(i, 1);
+      clipped = true;
+      break;
+    }
+    if (!clipped) break;
+  }
+  if (verts.length === 3) triangles.push([verts[0], verts[1], verts[2]]);
+  return triangles;
+}
+
+function isConvexPoly(poly) {
+  if (poly.length < 3) return false;
+  let sign = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const z = cross(
+      poly[i][0],
+      poly[i][1],
+      poly[(i + 1) % poly.length][0],
+      poly[(i + 1) % poly.length][1],
+      poly[(i + 2) % poly.length][0],
+      poly[(i + 2) % poly.length][1]
+    );
+    if (Math.abs(z) < 1e-8) continue;
+    if (!sign) sign = z > 0 ? 1 : -1;
+    else if ((z > 0 ? 1 : -1) !== sign) return false;
+  }
+  return true;
+}
+
+function sharedEdge(a, b) {
+  for (let i = 0; i < a.length; i++) {
+    const a0 = a[i];
+    const a1 = a[(i + 1) % a.length];
+    for (let j = 0; j < b.length; j++) {
+      const b0 = b[j];
+      const b1 = b[(j + 1) % b.length];
+      if (dist2(a0[0], a0[1], b1[0], b1[1]) < 1e-8 && dist2(a1[0], a1[1], b0[0], b0[1]) < 1e-8) {
+        return [i, j];
+      }
+    }
+  }
+  return null;
+}
+
+function mergePolys(a, b, edge) {
+  const out = [];
+  for (let i = 0; i < a.length; i++) {
+    out.push(a[(edge[0] + 1 + i) % a.length]);
+    if (i === a.length - 1) break;
+  }
+  for (let i = 1; i < b.length - 1; i++) {
+    out.push(b[(edge[1] + 1 + i) % b.length]);
+  }
+  return ensureCCW(out);
+}
+
+function convexPieces(hull) {
+  if (hull.length < 3) return [];
+  const pieces = earClip(hull);
+  let merged = true;
+  while (merged) {
+    merged = false;
+    for (let i = 0; i < pieces.length && !merged; i++) {
+      for (let j = i + 1; j < pieces.length; j++) {
+        const edge = sharedEdge(pieces[i], pieces[j]);
+        if (!edge) continue;
+        const combined = mergePolys(pieces[i], pieces[j], edge);
+        if (!isConvexPoly(combined)) continue;
+        pieces[i] = combined;
+        pieces.splice(j, 1);
+        merged = true;
+        break;
+      }
+    }
+  }
+  return pieces;
+}
+
+function hullColliders(colliders) {
+  const hull = buildHull(colliders);
+  const pieces = convexPieces(hull);
+  if (!pieces.length) return { hull, colliders };
+  return {
+    hull,
+    colliders: pieces.map((verts) => ({ kind: "poly", verts, r: 0 })),
+  };
+}
+
+function pointInPoly(poly, x, y) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i][0];
+    const yi = poly[i][1];
+    const xj = poly[j][0];
+    const yj = poly[j][1];
+    const hit = yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi + 1e-16) + xi;
+    if (hit) inside = !inside;
+  }
+  return inside;
+}
+
+function segmentsIntersect(a0x, a0y, a1x, a1y, b0x, b0y, b1x, b1y) {
+  const d1 = cross(a0x, a0y, a1x, a1y, b0x, b0y);
+  const d2 = cross(a0x, a0y, a1x, a1y, b1x, b1y);
+  const d3 = cross(b0x, b0y, b1x, b1y, a0x, a0y);
+  const d4 = cross(b0x, b0y, b1x, b1y, a1x, a1y);
+  return d1 * d2 < 0 && d3 * d4 < 0;
+}
+
+function polyDistance(a, b) {
+  let best = Infinity;
+  for (const point of a) {
+    for (let i = 0; i < b.length; i++) {
+      const q = closestPointOnSegment(b[i][0], b[i][1], b[(i + 1) % b.length][0], b[(i + 1) % b.length][1], point[0], point[1]);
+      best = Math.min(best, dist2(point[0], point[1], q[0], q[1]));
+    }
+  }
+  for (const point of b) {
+    for (let i = 0; i < a.length; i++) {
+      const q = closestPointOnSegment(a[i][0], a[i][1], a[(i + 1) % a.length][0], a[(i + 1) % a.length][1], point[0], point[1]);
+      best = Math.min(best, dist2(point[0], point[1], q[0], q[1]));
+    }
+  }
+  return Math.sqrt(best);
+}
+
+function hullOverlap(a, b, boxA, boxB) {
+  if (a.length < 3 || b.length < 3) return true;
+  if (boxA && boxB && !aabbOverlap(boxA, boxB, 0)) return false;
+  for (let i = 0; i < a.length; i++) {
+    const point = a[i];
+    if (boxB && (point[0] < boxB.minX || point[0] > boxB.maxX || point[1] < boxB.minY || point[1] > boxB.maxY)) continue;
+    if (pointInPoly(b, point[0], point[1])) return true;
+  }
+  for (let i = 0; i < b.length; i++) {
+    const point = b[i];
+    if (boxA && (point[0] < boxA.minX || point[0] > boxA.maxX || point[1] < boxA.minY || point[1] > boxA.maxY)) continue;
+    if (pointInPoly(a, point[0], point[1])) return true;
+  }
+  for (let i = 0; i < a.length; i++) {
+    const a0 = a[i];
+    const a1 = a[(i + 1) % a.length];
+    const aMinX = a0[0] < a1[0] ? a0[0] : a1[0];
+    const aMaxX = a0[0] > a1[0] ? a0[0] : a1[0];
+    const aMinY = a0[1] < a1[1] ? a0[1] : a1[1];
+    const aMaxY = a0[1] > a1[1] ? a0[1] : a1[1];
+    if (boxB && (aMaxX < boxB.minX || aMinX > boxB.maxX || aMaxY < boxB.minY || aMinY > boxB.maxY)) continue;
+    for (let j = 0; j < b.length; j++) {
+      const b0 = b[j];
+      const b1 = b[(j + 1) % b.length];
+      const bMinX = b0[0] < b1[0] ? b0[0] : b1[0];
+      const bMaxX = b0[0] > b1[0] ? b0[0] : b1[0];
+      const bMinY = b0[1] < b1[1] ? b0[1] : b1[1];
+      const bMaxY = b0[1] > b1[1] ? b0[1] : b1[1];
+      if (aMaxX < bMinX || aMinX > bMaxX || aMaxY < bMinY || aMinY > bMaxY) continue;
+      if (segmentsIntersect(a0[0], a0[1], a1[0], a1[1], b0[0], b0[1], b1[0], b1[1])) return true;
+    }
+  }
+  return false;
 }
 
 function circleContact(ax, ay, ar, bx, by, br) {
@@ -320,7 +738,161 @@ function circleContact(ax, ay, ar, bx, by, br) {
   };
 }
 
+function closestPointOnPoly(poly, x, y) {
+  let best = Infinity;
+  let qx = poly[0][0];
+  let qy = poly[0][1];
+  let inside = pointInPoly(poly, x, y);
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % poly.length];
+    const q = closestPointOnSegment(a[0], a[1], b[0], b[1], x, y);
+    const d = dist2(x, y, q[0], q[1]);
+    if (d < best) {
+      best = d;
+      qx = q[0];
+      qy = q[1];
+    }
+  }
+  return { x: qx, y: qy, inside, dist: Math.sqrt(best) };
+}
+
+function satPoly(a, b) {
+  let minOverlap = Infinity;
+  let nx = 0;
+  let ny = 0;
+  for (let p = 0; p < 2; p++) {
+    const poly = p === 0 ? a : b;
+    for (let i = 0; i < poly.length; i++) {
+      const p0 = poly[i];
+      const p1 = poly[(i + 1) % poly.length];
+      let ax = p0[1] - p1[1];
+      let ay = p1[0] - p0[0];
+      const length = Math.sqrt(ax * ax + ay * ay) || 1;
+      ax /= length;
+      ay /= length;
+      let minA = Infinity;
+      let maxA = -Infinity;
+      let minB = Infinity;
+      let maxB = -Infinity;
+      for (let k = 0; k < a.length; k++) {
+        const d = a[k][0] * ax + a[k][1] * ay;
+        if (d < minA) minA = d;
+        if (d > maxA) maxA = d;
+      }
+      for (let k = 0; k < b.length; k++) {
+        const d = b[k][0] * ax + b[k][1] * ay;
+        if (d < minB) minB = d;
+        if (d > maxB) maxB = d;
+      }
+      const overlap = Math.min(maxA, maxB) - Math.max(minA, minB);
+      if (overlap <= 0) return null;
+      if (overlap < minOverlap) {
+        minOverlap = overlap;
+        nx = ax;
+        ny = ay;
+      }
+    }
+  }
+  let acx = 0;
+  let acy = 0;
+  let bcx = 0;
+  let bcy = 0;
+  for (let i = 0; i < a.length; i++) {
+    acx += a[i][0];
+    acy += a[i][1];
+  }
+  for (let i = 0; i < b.length; i++) {
+    bcx += b[i][0];
+    bcy += b[i][1];
+  }
+  acx /= a.length;
+  acy /= a.length;
+  bcx /= b.length;
+  bcy /= b.length;
+  if ((bcx - acx) * nx + (bcy - acy) * ny < 0) {
+    nx = -nx;
+    ny = -ny;
+  }
+  let best = -Infinity;
+  let px = b[0][0];
+  let py = b[0][1];
+  for (let i = 0; i < b.length; i++) {
+    const d = b[i][0] * nx + b[i][1] * ny;
+    if (d > best) {
+      best = d;
+      px = b[i][0];
+      py = b[i][1];
+    }
+  }
+  return { nx, ny, px, py, penetration: minOverlap };
+}
+
+function collidePolyCircle(poly, circle) {
+  const closest = closestPointOnPoly(poly.verts, circle.x, circle.y);
+  if (!closest.inside && closest.dist >= circle.r) return null;
+  if (closest.inside) {
+    const nx = closest.x === circle.x && closest.y === circle.y ? 1 : (closest.x - circle.x) / (closest.dist || 1);
+    const ny = closest.x === circle.x && closest.y === circle.y ? 0 : (closest.y - circle.y) / (closest.dist || 1);
+    return {
+      nx,
+      ny,
+      px: closest.x,
+      py: closest.y,
+      penetration: circle.r + closest.dist,
+    };
+  }
+  return circleContact(closest.x, closest.y, 0, circle.x, circle.y, circle.r);
+}
+
+function collidePolyCapsule(poly, capsule) {
+  const closestA = closestPointOnPoly(poly.verts, capsule.x1, capsule.y1);
+  const closestB = closestPointOnPoly(poly.verts, capsule.x2, capsule.y2);
+  let best = closestA.dist < closestB.dist ? closestA : closestB;
+  let sx = closestA.dist < closestB.dist ? capsule.x1 : capsule.x2;
+  let sy = closestA.dist < closestB.dist ? capsule.y1 : capsule.y2;
+  for (let i = 0; i < poly.verts.length; i++) {
+    const a = poly.verts[i];
+    const b = poly.verts[(i + 1) % poly.verts.length];
+    const pair = closestSegmentPoints(a[0], a[1], b[0], b[1], capsule.x1, capsule.y1, capsule.x2, capsule.y2);
+    const d = dist(pair[0], pair[1], pair[2], pair[3]);
+    if (d < best.dist) {
+      best = { x: pair[0], y: pair[1], inside: false, dist: d };
+      sx = pair[2];
+      sy = pair[3];
+    }
+  }
+  if (pointInPoly(poly.verts, (capsule.x1 + capsule.x2) / 2, (capsule.y1 + capsule.y2) / 2)) {
+    best.inside = true;
+  }
+  if (!best.inside && best.dist >= capsule.r) return null;
+  if (best.inside) {
+    const distSafe = best.dist || 1;
+    return {
+      nx: (best.x - sx) / distSafe,
+      ny: (best.y - sy) / distSafe,
+      px: best.x,
+      py: best.y,
+      penetration: capsule.r + best.dist,
+    };
+  }
+  return circleContact(best.x, best.y, 0, sx, sy, capsule.r);
+}
+
 function collideWorld(a, b) {
+  if (a.kind === "poly" && b.kind === "poly") return satPoly(a.verts, b.verts);
+  if (a.kind === "poly" && b.kind === "circle") return collidePolyCircle(a, b);
+  if (a.kind === "circle" && b.kind === "poly") {
+    const hit = collidePolyCircle(b, a);
+    if (!hit) return null;
+    return { nx: -hit.nx, ny: -hit.ny, px: hit.px, py: hit.py, penetration: hit.penetration };
+  }
+  if (a.kind === "poly" && b.kind === "capsule") return collidePolyCapsule(a, b);
+  if (a.kind === "capsule" && b.kind === "poly") {
+    const hit = collidePolyCapsule(b, a);
+    if (!hit) return null;
+    return { nx: -hit.nx, ny: -hit.ny, px: hit.px, py: hit.py, penetration: hit.penetration };
+  }
   if (a.kind === "circle" && b.kind === "circle") {
     return circleContact(a.x, a.y, a.r, b.x, b.y, b.r);
   }
@@ -442,25 +1014,67 @@ function nextPair() {
   return pairPool[pairCount++];
 }
 
-function gatherPairs(bodies) {
+const HASH_CELL = 48;
+
+function hashKey(cx, cy) {
+  return cx * 73856093 ^ cy * 19349663;
+}
+
+function considerPair(bodyA, bodyB, i, j) {
+  if (!aabbOverlap(bodyA.aabb, bodyB.aabb, PAIR_MARGIN)) return;
+  const dx = bodyB.x - bodyA.x;
+  const dy = bodyB.y - bodyA.y;
+  const reach = bodyA.boundR + bodyB.boundR + PAIR_MARGIN;
+  if (dx * dx + dy * dy > reach * reach) return;
+  const pair = nextPair();
+  pair.a = bodyA;
+  pair.b = bodyB;
+  pair.ia = i;
+  pair.ib = j;
+}
+
+function gatherPairs(bodies, heldOnly = false) {
   pairCount = 0;
   for (let i = 0; i < bodies.length; i++) syncBody(bodies[i]);
+  if (bodies.length < 18) {
+    for (let i = 0; i < bodies.length; i++) {
+      for (let j = i + 1; j < bodies.length; j++) {
+        if (heldOnly && !bodies[i].held && !bodies[j].held) continue;
+        considerPair(bodies[i], bodies[j], i, j);
+      }
+    }
+    return;
+  }
+  const buckets = new Map();
   for (let i = 0; i < bodies.length; i++) {
-    const bodyA = bodies[i];
-    for (let j = i + 1; j < bodies.length; j++) {
-      const bodyB = bodies[j];
-      if (!aabbOverlap(bodyA.aabb, bodyB.aabb, PAIR_MARGIN)) continue;
-      for (let ia = 0; ia < bodyA.world.length; ia++) {
-        const colliderA = bodyA.world[ia];
-        for (let ib = 0; ib < bodyB.world.length; ib++) {
-          const colliderB = bodyB.world[ib];
-          if (!aabbOverlap(colliderA, colliderB, PAIR_MARGIN)) continue;
-          const pair = nextPair();
-          pair.a = bodyA;
-          pair.b = bodyB;
-          pair.ia = ia;
-          pair.ib = ib;
+    const box = bodies[i].aabb;
+    const minCX = Math.floor((box.minX - PAIR_MARGIN) / HASH_CELL);
+    const maxCX = Math.floor((box.maxX + PAIR_MARGIN) / HASH_CELL);
+    const minCY = Math.floor((box.minY - PAIR_MARGIN) / HASH_CELL);
+    const maxCY = Math.floor((box.maxY + PAIR_MARGIN) / HASH_CELL);
+    for (let cy = minCY; cy <= maxCY; cy++) {
+      for (let cx = minCX; cx <= maxCX; cx++) {
+        const key = hashKey(cx, cy);
+        let bucket = buckets.get(key);
+        if (!bucket) {
+          bucket = [];
+          buckets.set(key, bucket);
         }
+        bucket.push(i);
+      }
+    }
+  }
+  const seen = new Set();
+  for (const bucket of buckets.values()) {
+    for (let a = 0; a < bucket.length; a++) {
+      for (let b = a + 1; b < bucket.length; b++) {
+        const i = bucket[a] < bucket[b] ? bucket[a] : bucket[b];
+        const j = bucket[a] < bucket[b] ? bucket[b] : bucket[a];
+        if (heldOnly && !bodies[i].held && !bodies[j].held) continue;
+        const id = i * bodies.length + j;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        considerPair(bodies[i], bodies[j], i, j);
       }
     }
   }
@@ -471,8 +1085,16 @@ function collectContacts(bodies) {
   for (let i = 0; i < bodies.length; i++) syncBody(bodies[i]);
   for (let i = 0; i < pairCount; i++) {
     const pair = pairPool[i];
-    const hit = collideWorld(pair.a.world[pair.ia], pair.b.world[pair.ib]);
+    const dx = pair.b.x - pair.a.x;
+    const dy = pair.b.y - pair.a.y;
+    const reach = pair.a.boundR + pair.b.boundR;
+    if (dx * dx + dy * dy > reach * reach) continue;
+    if (!aabbOverlap(pair.a.hullBox, pair.b.hullBox, 0)) continue;
+    const hit = pair.a.worldConvex.length >= 3 && pair.b.worldConvex.length >= 3
+      ? satPoly(pair.a.worldConvex, pair.b.worldConvex)
+      : collideWorld(pair.a.world[0], pair.b.world[0]);
     if (!hit) continue;
+    if (!hullOverlap(pair.a.worldHull, pair.b.worldHull, pair.a.hullBox, pair.b.hullBox)) continue;
     const contact = nextContact();
     contact.a = pair.a;
     contact.b = pair.b;
@@ -526,15 +1148,19 @@ function pullHeldVelocity(body, dt) {
   body.omega = 0;
 }
 
-function correctWorld(bodies, width, height, walls) {
-  gatherPairs(bodies);
+function correctWorld(bodies, width, height, walls, heldOnly = false) {
+  gatherPairs(bodies, heldOnly);
   collectContacts(bodies);
   for (let i = 0; i < contactCount; i++) {
     const contact = contactPool[i];
     positionalCorrection(contact.a, contact.b, contact);
   }
   if (walls) {
-    for (const body of bodies) collideWalls(body, width, height);
+    if (heldOnly) {
+      for (const body of bodies) if (body.held) collideWalls(body, width, height);
+    } else {
+      for (const body of bodies) collideWalls(body, width, height);
+    }
   }
 }
 
@@ -544,7 +1170,7 @@ function resolveHeld(bodies, held, width, height, walls) {
   const dx = held.dragTargetX - startX;
   const dy = held.dragTargetY - startY;
   const distance = Math.hypot(dx, dy);
-  const radius = held.colliders.length ? held.colliders[0].r : 16;
+  const radius = held.pickColliders.length ? held.pickColliders[0].r : 16;
   const maxStep = Math.max(4, radius * 0.35);
   const steps = Math.max(1, Math.min(HOLD_ITERS, Math.ceil(distance / maxStep) || 1));
   for (let iter = 1; iter <= steps; iter++) {
@@ -552,9 +1178,7 @@ function resolveHeld(bodies, held, width, height, walls) {
     held.x = startX + dx * t;
     held.y = startY + dy * t;
     held.omega = 0;
-    for (let pass = 0; pass < CORRECT_ITERS; pass++) {
-      correctWorld(bodies, width, height, walls);
-    }
+    correctWorld(bodies, width, height, walls, true);
   }
   pullHeldVelocity(held, 1 / 60);
 }
@@ -579,8 +1203,8 @@ function stepWorld(bodies, width, height, dt, walls = true) {
     if (body.held) held = body;
   }
   gatherPairs(bodies);
+  collectContacts(bodies);
   for (let iter = 0; iter < SOLVER_ITERS; iter++) {
-    collectContacts(bodies);
     for (let i = 0; i < contactCount; i++) {
       const contact = contactPool[i];
       resolveContact(contact.a, contact.b, contact);
@@ -626,19 +1250,19 @@ function distanceToCollider(collider, x, y) {
 }
 
 function hitBody(body, x, y) {
-  syncBody(body);
+  syncPick(body);
   const box = body.aabb;
   if (x < box.minX || x > box.maxX || y < box.minY || y > box.maxY) return false;
-  for (const collider of body.world) {
+  for (const collider of body.pickWorld) {
     if (distanceToCollider(collider, x, y) <= 0) return true;
   }
   return false;
 }
 
 function nearestBodyDistance(body, x, y) {
-  syncBody(body);
+  syncPick(body);
   let best = Infinity;
-  for (const collider of body.world) {
+  for (const collider of body.pickWorld) {
     best = Math.min(best, distanceToCollider(collider, x, y));
   }
   return best;

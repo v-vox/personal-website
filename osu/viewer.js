@@ -87,15 +87,21 @@ function stampDisk(grid, minX, minY, cell, x, y, radius) {
   }
 }
 
+function shapeExtent(object) {
+  let maxR = 0;
+  for (const circle of object.circles) {
+    maxR = Math.max(maxR, Math.hypot(circle[0], circle[1]));
+  }
+  for (const capsule of object.capsules) {
+    maxR = Math.max(maxR, Math.hypot(capsule[0], capsule[1]), Math.hypot(capsule[2], capsule[3]));
+  }
+  return maxR;
+}
+
 function rasterizeShape(object, scale, angle, cell) {
-  const radius = objectRadius(object) * scale + cell * 0.6;
-  const extent =
-    Math.hypot(
-      Math.max(Math.abs(object.bounds.minX), Math.abs(object.bounds.maxX)),
-      Math.max(Math.abs(object.bounds.minY), Math.abs(object.bounds.maxY))
-    ) *
-      scale +
-    radius;
+  const nestPad = 8;
+  const radius = objectRadius(object) * scale + cell * 0.6 + nestPad;
+  const extent = shapeExtent(object) * scale + radius + cell;
   const grid = makeBitGrid(Math.ceil((extent * 2) / cell), Math.ceil((extent * 2) / cell));
   for (const circle of object.circles) {
     const point = worldPoint(circle[0], circle[1], scale, angle);
@@ -168,6 +174,64 @@ function blitShape(pond, shape, destX, destY, write) {
   return true;
 }
 
+function tryNestPose(pond, shape, cell, x, y) {
+  const destX = Math.round((x + shape.minX) / cell);
+  const destY = Math.round((y + shape.minY) / cell);
+  if (!blitShape(pond, shape, destX, destY, false)) return false;
+  blitShape(pond, shape, destX, destY, true);
+  return true;
+}
+
+function findCornerInwardPose(pond, shape, width, height, cell) {
+  const maxInset = Math.ceil(Math.max(width, height) / 2) + cell;
+  for (let inset = 0; inset <= maxInset; inset += cell) {
+    const left = Math.min(inset, width / 2);
+    const right = Math.max(width - inset, width / 2);
+    const top = Math.min(inset, height / 2);
+    const bottom = Math.max(height - inset, height / 2);
+
+    if (tryNestPose(pond, shape, cell, left, top)) return { x: left, y: top };
+    if (tryNestPose(pond, shape, cell, right, top)) return { x: right, y: top };
+    if (tryNestPose(pond, shape, cell, left, bottom)) return { x: left, y: bottom };
+    if (tryNestPose(pond, shape, cell, right, bottom)) return { x: right, y: bottom };
+
+    const tryEdgeFromCorners = (ax, ay, bx, by) => {
+      const dx = bx - ax;
+      const dy = by - ay;
+      const length = Math.hypot(dx, dy);
+      if (length < cell) return null;
+      const steps = Math.max(1, Math.round(length / cell));
+      for (let step = 1; step <= Math.floor(steps / 2); step++) {
+        const t = step / steps;
+        const x0 = ax + dx * t;
+        const y0 = ay + dy * t;
+        if (tryNestPose(pond, shape, cell, x0, y0)) return { x: x0, y: y0 };
+        if (step < steps - step) {
+          const x1 = ax + dx * (1 - t);
+          const y1 = ay + dy * (1 - t);
+          if (tryNestPose(pond, shape, cell, x1, y1)) return { x: x1, y: y1 };
+        }
+      }
+      return null;
+    };
+
+    let found = tryEdgeFromCorners(left, top, right, top);
+    if (found) return found;
+    found = tryEdgeFromCorners(right, top, right, bottom);
+    if (found) return found;
+    found = tryEdgeFromCorners(left, bottom, right, bottom);
+    if (found) return found;
+    found = tryEdgeFromCorners(left, top, left, bottom);
+    if (found) return found;
+
+    if (left >= width / 2 && top >= height / 2) break;
+  }
+  if (tryNestPose(pond, shape, cell, width / 2, height / 2)) {
+    return { x: width / 2, y: height / 2 };
+  }
+  return null;
+}
+
 function nestPondObjects(objects, width, height, startScale, occupied) {
   if (!objects.length) return [];
   const cell = 6;
@@ -180,42 +244,32 @@ function nestPondObjects(objects, width, height, startScale, occupied) {
     scale = Math.min(1, Math.sqrt(((width - 36) * (height - 36) * 0.42) / Math.max(area, 1)));
   }
 
-  for (let attempt = 0; attempt < 8; attempt++) {
+  let bestPoses = objects.map(() => null);
+  let bestPlaced = 0;
+  for (let retry = 0; retry < 3; retry++) {
     const pond = makeBitGrid(Math.ceil(width / cell), Math.ceil(height / cell));
     if (occupied) {
       for (const box of occupied) stampRect(pond, cell, box.minX, box.minY, box.maxX, box.maxY);
     }
-    const poses = new Array(objects.length);
+    const poses = objects.map(() => null);
     const order = shuffledIndices(objects.length);
     let placed = 0;
     for (const index of order) {
       const angle = Math.random() * Math.PI * 2;
       const shape = rasterizeShape(objects[index], scale, angle, cell);
-      let found = null;
-      const maxR = Math.hypot(width, height);
-      for (let r = 0; r <= maxR && !found; r += cell) {
-        const count = r === 0 ? 1 : Math.max(12, Math.round((Math.PI * 2 * r) / cell));
-        for (let i = 0; i < count; i++) {
-          const theta = r === 0 ? 0 : (i / count) * Math.PI * 2;
-          const x = width / 2 + Math.cos(theta) * r;
-          const y = height / 2 + Math.sin(theta) * r;
-          const destX = Math.round((x + shape.minX) / cell);
-          const destY = Math.round((y + shape.minY) / cell);
-          if (!blitShape(pond, shape, destX, destY, false)) continue;
-          blitShape(pond, shape, destX, destY, true);
-          found = { x, y };
-          break;
-        }
-      }
-      if (!found) break;
+      const found = findCornerInwardPose(pond, shape, width, height, cell);
+      if (!found) continue;
       poses[index] = { x: found.x, y: found.y, angle, scale };
       placed += 1;
     }
     if (placed === objects.length) return poses;
-    scale *= 0.88;
+    if (placed > bestPlaced) {
+      bestPlaced = placed;
+      bestPoses = poses;
+    }
   }
 
-  return objects.map(() => ({ x: width / 2, y: height / 2, angle: 0, scale }));
+  return bestPoses;
 }
 
 function pickBody(bodies, x, y) {

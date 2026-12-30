@@ -3,7 +3,7 @@ const ctx = canvas.getContext("2d");
 const bodies = [];
 const objectScale = 0.5;
 const windowScale = 1.05;
-const nestTextPad = 12;
+const nestTextPad = 20;
 let objects = [];
 let lastTime = 0;
 let pond = null;
@@ -45,20 +45,30 @@ function screenToWorld(event) {
   return clientToWorld(event.clientX, event.clientY);
 }
 
+function occupancyRect(element) {
+  if (element.matches("h1, svg, .mark, a")) return element.getBoundingClientRect();
+  const range = document.createRange();
+  range.selectNodeContents(element);
+  const rect = range.getBoundingClientRect();
+  if (rect.width && rect.height) return rect;
+  return element.getBoundingClientRect();
+}
+
 function nestTextOccupancy() {
   const boxes = [];
-  for (const selector of ["main h1", "main p", "main a"]) {
-    const element = document.querySelector(selector);
-    if (!element) continue;
-    const rect = element.getBoundingClientRect();
-    const topLeft = clientToWorld(rect.left - nestTextPad, rect.top - nestTextPad);
-    const bottomRight = clientToWorld(rect.right + nestTextPad, rect.bottom + nestTextPad);
-    boxes.push({
-      minX: Math.min(topLeft.x, bottomRight.x),
-      minY: Math.min(topLeft.y, bottomRight.y),
-      maxX: Math.max(topLeft.x, bottomRight.x),
-      maxY: Math.max(topLeft.y, bottomRight.y),
-    });
+  for (const selector of ["main h1", "main h2", "main p", "main a", "main nav", "main svg", "main .mark"]) {
+    for (const element of document.querySelectorAll(selector)) {
+      const rect = occupancyRect(element);
+      if (!rect.width || !rect.height) continue;
+      const topLeft = clientToWorld(rect.left - nestTextPad, rect.top - nestTextPad);
+      const bottomRight = clientToWorld(rect.right + nestTextPad, rect.bottom + nestTextPad);
+      boxes.push({
+        minX: Math.min(topLeft.x, bottomRight.x),
+        minY: Math.min(topLeft.y, bottomRight.y),
+        maxX: Math.max(topLeft.x, bottomRight.x),
+        maxY: Math.max(topLeft.y, bottomRight.y),
+      });
+    }
   }
   return boxes;
 }
@@ -68,6 +78,7 @@ function rebuildBodies() {
   const poses = nestPondObjects(objects, world.width, world.height, objectScale, nestTextOccupancy());
   bodies.length = 0;
   objects.forEach((object, i) => {
+    if (!poses[i]) return;
     bodies.push(makeBody(object, { ...poses[i], color: POND_COLORS[i % POND_COLORS.length] }));
   });
 }

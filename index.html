@@ -6,22 +6,33 @@
   <title>vox</title>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="mark.css">
+  <link rel="stylesheet" href="osu/osu.css">
 </head>
-<body>
-  <main class="home">
-    <h1>
-      <svg class="mark" viewBox="88 163 310 146" role="img" aria-label="vox">
-        <path class="mark-line" pathLength="1" d="M203.95 173.08 L97.76 298.57 L342.01 201.03"/>
-        <circle class="mark-circle" pathLength="1" cx="226" cy="250" r="61" transform="translate(226 250) scale(0.46) translate(-226 -250)"/>
-        <line class="mark-line" pathLength="1" x1="242" y1="192" x2="364" y2="242"/>
-      </svg>
-    </h1>
-    <nav>
-      <a href="me.html">vox</a>
-      <a href="work.html">work</a>
-      <a href="things.html">things</a>
-      <a href="contact.html">contact</a>
-    </nav>
+<body class="osu">
+  <canvas id="view"></canvas>
+  <div id="tip" hidden></div>
+  <main>
+    <div class="home">
+      <h1>
+        <svg class="mark" viewBox="88 163 310 146" role="img" aria-label="vox">
+          <path class="mark-line" pathLength="1" d="M203.95 173.08 L97.76 298.57 L342.01 201.03"/>
+          <circle class="mark-circle" pathLength="1" cx="226" cy="250" r="61" transform="translate(226 250) scale(0.46) translate(-226 -250)"/>
+          <line class="mark-line" pathLength="1" x1="242" y1="192" x2="364" y2="242"/>
+        </svg>
+      </h1>
+      <nav>
+        <a href="me.html">vox</a>
+        <a href="work.html">work</a>
+        <a href="blog.html">weblog</a>
+        <a href="mapping.html">mapping</a>
+      </nav>
+    </div>
   </main>
+  <!-- eww js -->
+  <script src="osu/physics.js"></script>
+  <script src="osu/colors.js"></script>
+  <script src="osu/viewer.js"></script>
+  <script src="osu/objects.js"></script>
+  <script src="osu/pond.js"></script>
 </body>
 </html>

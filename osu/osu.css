@@ -18,6 +18,14 @@ body.osu main {
 body.osu main a {
   pointer-events: auto;
 }
+body.osu .home {
+  width: min(24rem, 92vw);
+}
+body.osu main h2,
+body.osu main p,
+body.osu main a {
+  text-shadow: 0 0 0.4rem #0c0c0e, 0 0 0.8rem #0c0c0e;
+}
 #tip {
   position: fixed;
   z-index: 5;
