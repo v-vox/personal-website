@@ -1,0 +1,43 @@
+body.osu {
+  overflow: hidden;
+}
+body.osu canvas {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  display: block;
+  touch-action: none;
+}
+body.osu canvas.dragging { cursor: grabbing; }
+body.osu main {
+  position: relative;
+  z-index: 1;
+  pointer-events: none;
+}
+body.osu main a {
+  pointer-events: auto;
+}
+#tip {
+  position: fixed;
+  z-index: 5;
+  max-width: 22rem;
+  pointer-events: none;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  line-height: 1.4;
+  text-shadow: 0 0 0.4rem #0c0c0e, 0 0 0.8rem #0c0c0e;
+}
+#tip strong {
+  display: block;
+  font: inherit;
+  font-weight: 400;
+  color: #ececef;
+}
+#tip span {
+  display: block;
+  font: inherit;
+  font-size: 0.82rem;
+  color: #8e8e98;
+}
