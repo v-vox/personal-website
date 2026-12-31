@@ -48,7 +48,7 @@ nav {
   gap: 0.08rem;
   align-items: flex-end;
   opacity: 0;
-  animation: menu-fade 0.8s cubic-bezier(0.33, 1, 0.68, 1) 0.28s forwards;
+  animation: menu-fade 0.62s cubic-bezier(0.33, 1, 0.68, 1) 0.12s forwards;
 }
 .home nav a {
   display: inline-block;
@@ -162,4 +162,9 @@ a:focus-visible { outline: 1px solid #fff; outline-offset: 6px; }
     animation: none;
     opacity: 1;
   }
+}
+
+html.pond-restored .home nav {
+  animation: none;
+  opacity: 1;
 }

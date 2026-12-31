@@ -1,5 +1,5 @@
 .mark {
-  --draw-end: 1.35s;
+  --draw-end: 1.08s;
   display: block;
   width: 100%;
   height: auto;
@@ -18,16 +18,16 @@
   animation: mark-draw 1.15s cubic-bezier(0.33, 1, 0.68, 1) forwards;
 }
 .mark path {
-  animation-delay: 0.04s;
-  animation-duration: calc(var(--draw-end) - 0.04s);
+  animation-delay: 0.01s;
+  animation-duration: calc(var(--draw-end) - 0.01s);
 }
 .mark circle {
-  animation-delay: 0.41s;
-  animation-duration: calc(var(--draw-end) - 0.41s);
+  animation-delay: 0.26s;
+  animation-duration: calc(var(--draw-end) - 0.26s);
 }
 .mark line {
-  animation-delay: 0.61s;
-  animation-duration: calc(var(--draw-end) - 0.61s);
+  animation-delay: 0.4s;
+  animation-duration: calc(var(--draw-end) - 0.4s);
 }
 .mark-line { stroke-width: 4; }
 .mark-circle { stroke-width: 8.6957; } /* 4 / 0.46 */
@@ -43,4 +43,11 @@
     animation: none;
     stroke-dashoffset: 0;
   }
+}
+
+html.pond-restored .mark line,
+html.pond-restored .mark circle,
+html.pond-restored .mark path {
+  animation: none;
+  stroke-dashoffset: 0;
 }

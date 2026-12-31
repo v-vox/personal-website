@@ -1,6 +1,6 @@
 const CLICK_MS = 300;
 const CLICK_SLOP = 8;
-const nestPad = 5;
+const nestPad = 7;
 
 function shadeColor(hex, index) {
   const value = hex.replace("#", "");
@@ -19,6 +19,7 @@ function shadeColor(hex, index) {
 function drawPondObject(ctx, object, pose) {
   const radius = objectRadius(object);
   ctx.save();
+  ctx.globalAlpha = pose.alpha == null ? 1 : pose.alpha;
   ctx.translate(pose.x, pose.y);
   ctx.rotate(pose.angle || 0);
   ctx.scale(pose.scale || 1, -(pose.scale || 1));
@@ -118,7 +119,33 @@ function rasterizeShape(object, scale, angle, cell) {
       }
     }
   }
-  return { grid, minX: -extent, minY: -extent, cols: grid.cols, rows: grid.rows };
+  return {
+    grid,
+    minX: -extent,
+    minY: -extent,
+    cols: grid.cols,
+    rows: grid.rows,
+    samples: shapeSamples(grid),
+  };
+}
+
+function shapeSamples(grid, limit = 18) {
+  const cells = [];
+  for (let y = 0; y < grid.rows; y++) {
+    const row = y * grid.words;
+    for (let x = 0; x < grid.cols; x++) {
+      if (grid.bits[row + (x >> 5)] & (1 << (x & 31))) cells.push(x, y);
+    }
+  }
+  const count = cells.length / 2;
+  if (!count) return [];
+  const take = Math.min(limit, count);
+  const samples = [];
+  for (let i = 0; i < take; i++) {
+    const index = take === 1 ? 0 : Math.round((i * (count - 1)) / (take - 1));
+    samples.push(cells[index * 2], cells[index * 2 + 1]);
+  }
+  return samples;
 }
 
 function stampRect(grid, cell, minX, minY, maxX, maxY) {
@@ -174,17 +201,78 @@ function blitShape(pond, shape, destX, destY, write) {
   return true;
 }
 
+function poseHitsSamples(pond, shape, destX, destY) {
+  if (destX < 0 || destY < 0 || destX + shape.cols > pond.cols || destY + shape.rows > pond.rows) {
+    return true;
+  }
+  const samples = shape.samples;
+  for (let i = 0; i < samples.length; i += 2) {
+    const x = destX + samples[i];
+    const y = destY + samples[i + 1];
+    if (pond.bits[y * pond.words + (x >> 5)] & (1 << (x & 31))) return true;
+  }
+  return false;
+}
+
 function tryNestPose(pond, shape, cell, x, y) {
   const destX = Math.round((x + shape.minX) / cell);
   const destY = Math.round((y + shape.minY) / cell);
+  if (poseHitsSamples(pond, shape, destX, destY)) return false;
   if (!blitShape(pond, shape, destX, destY, false)) return false;
   blitShape(pond, shape, destX, destY, true);
   return true;
 }
 
+const nestSliceMs = 10;
+let nestSliceStart = 0;
+
+function nextFrame() {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    requestAnimationFrame(finish);
+    setTimeout(finish, 32);
+  });
+}
+
+async function nestYield() {
+  if (!nestSliceStart) nestSliceStart = performance.now();
+  if (performance.now() - nestSliceStart < nestSliceMs) return;
+  await nextFrame();
+  nestSliceStart = performance.now();
+}
+
+function countBits(grid) {
+  let total = 0;
+  for (let i = 0; i < grid.bits.length; i++) {
+    let value = grid.bits[i];
+    value = value - ((value >>> 1) & 0x55555555);
+    value = (value & 0x33333333) + ((value >>> 2) & 0x33333333);
+    total += (((value + (value >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
+  }
+  return total;
+}
+
+function nestCandidateOrder(objects) {
+  const selected = [];
+  const extras = [];
+  for (let i = 0; i < objects.length; i++) {
+    if (objects[i].selected) selected.push(i);
+    else extras.push(i);
+  }
+  const shuffled = (indices) => shuffledIndices(indices.length).map((i) => indices[i]);
+  if (!selected.length) return shuffled(objects.map((_, i) => i));
+  return shuffled(selected).concat(shuffled(extras));
+}
+
 function findCornerInwardPose(pond, shape, width, height, cell) {
+  const step = cell * 3;
   const maxInset = Math.ceil(Math.max(width, height) / 2) + cell;
-  for (let inset = 0; inset <= maxInset; inset += cell) {
+  for (let inset = 0; inset <= maxInset; inset += step) {
     const left = Math.min(inset, width / 2);
     const right = Math.max(width - inset, width / 2);
     const top = Math.min(inset, height / 2);
@@ -199,14 +287,14 @@ function findCornerInwardPose(pond, shape, width, height, cell) {
       const dx = bx - ax;
       const dy = by - ay;
       const length = Math.hypot(dx, dy);
-      if (length < cell) return null;
-      const steps = Math.max(1, Math.round(length / cell));
-      for (let step = 1; step <= Math.floor(steps / 2); step++) {
-        const t = step / steps;
+      if (length < step) return null;
+      const steps = Math.max(1, Math.round(length / step));
+      for (let i = 1; i <= Math.floor(steps / 2); i++) {
+        const t = i / steps;
         const x0 = ax + dx * t;
         const y0 = ay + dy * t;
         if (tryNestPose(pond, shape, cell, x0, y0)) return { x: x0, y: y0 };
-        if (step < steps - step) {
+        if (i < steps - i) {
           const x1 = ax + dx * (1 - t);
           const y1 = ay + dy * (1 - t);
           if (tryNestPose(pond, shape, cell, x1, y1)) return { x: x1, y: y1 };
@@ -232,7 +320,7 @@ function findCornerInwardPose(pond, shape, width, height, cell) {
   return null;
 }
 
-function nestPondObjects(objects, width, height, startScale, occupied) {
+async function nestPondObjects(objects, width, height, startScale, occupied, onPlace) {
   if (!objects.length) return [];
   const cell = 6;
   let scale = startScale;
@@ -244,32 +332,39 @@ function nestPondObjects(objects, width, height, startScale, occupied) {
     scale = Math.min(1, Math.sqrt(((width - 36) * (height - 36) * 0.42) / Math.max(area, 1)));
   }
 
-  let bestPoses = objects.map(() => null);
-  let bestPlaced = 0;
-  for (let retry = 0; retry < 3; retry++) {
-    const pond = makeBitGrid(Math.ceil(width / cell), Math.ceil(height / cell));
-    if (occupied) {
-      for (const box of occupied) stampRect(pond, cell, box.minX, box.minY, box.maxX, box.maxY);
-    }
-    const poses = objects.map(() => null);
-    const order = shuffledIndices(objects.length);
-    let placed = 0;
-    for (const index of order) {
-      const angle = Math.random() * Math.PI * 2;
-      const shape = rasterizeShape(objects[index], scale, angle, cell);
-      const found = findCornerInwardPose(pond, shape, width, height, cell);
-      if (!found) continue;
-      poses[index] = { x: found.x, y: found.y, angle, scale };
-      placed += 1;
-    }
-    if (placed === objects.length) return poses;
-    if (placed > bestPlaced) {
-      bestPlaced = placed;
-      bestPoses = poses;
-    }
+  nestSliceStart = performance.now();
+  const pond = makeBitGrid(Math.ceil(width / cell), Math.ceil(height / cell));
+  if (occupied) {
+    for (const box of occupied) stampRect(pond, cell, box.minX, box.minY, box.maxX, box.maxY);
   }
-
-  return bestPoses;
+  const poses = objects.map(() => null);
+  const order = nestCandidateOrder(objects);
+  let misses = 0;
+  let placed = 0;
+  let freeCells = pond.cols * pond.rows - countBits(pond);
+  for (const index of order) {
+    if (misses >= 12 && placed) break;
+    const angle = Math.random() * Math.PI * 2;
+    const shape = rasterizeShape(objects[index], scale, angle, cell);
+    const needed = countBits(shape.grid);
+    if (needed > freeCells) {
+      misses += 1;
+      await nestYield();
+      continue;
+    }
+    const found = findCornerInwardPose(pond, shape, width, height, cell);
+    if (found) {
+      poses[index] = { x: found.x, y: found.y, angle, scale };
+      if (onPlace) onPlace(index, poses[index]);
+      placed += 1;
+      misses = 0;
+      freeCells = pond.cols * pond.rows - countBits(pond);
+    } else {
+      misses += 1;
+    }
+    await nestYield();
+  }
+  return poses;
 }
 
 function pickBody(bodies, x, y) {
@@ -308,8 +403,13 @@ function bindPond(canvas, bodies, tip, getPoint) {
     detail.textContent = "[" + object.version + "] · " + object.stamp;
     tip.appendChild(title);
     tip.appendChild(detail);
-    tip.style.left = Math.max(8, Math.min(event.clientX + 14, window.innerWidth - tip.offsetWidth - 8)) + "px";
-    tip.style.top = Math.max(8, Math.min(event.clientY + 14, window.innerHeight - tip.offsetHeight - 8)) + "px";
+    const view = window.visualViewport;
+    const left = view ? view.offsetLeft : 0;
+    const top = view ? view.offsetTop : 0;
+    const width = view ? view.width : window.innerWidth;
+    const height = view ? view.height : window.innerHeight;
+    tip.style.left = Math.max(left + 8, Math.min(event.clientX + 14, left + width - tip.offsetWidth - 8)) + "px";
+    tip.style.top = Math.max(top + 8, Math.min(event.clientY + 14, top + height - tip.offsetHeight - 8)) + "px";
   }
 
   canvas.addEventListener("pointerdown", (event) => {

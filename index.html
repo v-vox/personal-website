@@ -4,6 +4,21 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>vox</title>
+  <script>
+    try {
+      const cache = JSON.parse(sessionStorage.getItem("pond-cache") || "null");
+      const view = window.visualViewport;
+      const width = view ? view.width : window.innerWidth;
+      const height = view ? view.height : window.innerHeight;
+      if (
+        cache &&
+        Math.abs(cache.viewW - width) <= Math.max(12, width * 0.02) &&
+        Math.abs(cache.viewH - height) <= Math.max(12, height * 0.02)
+      ) {
+        document.documentElement.classList.add("pond-restored");
+      }
+    } catch (error) {}
+  </script>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="mark.css">
   <link rel="stylesheet" href="osu/osu.css">
@@ -29,10 +44,9 @@
     </div>
   </main>
   <!-- eww js -->
-  <script src="osu/physics.js"></script>
-  <script src="osu/colors.js"></script>
-  <script src="osu/viewer.js"></script>
-  <script src="osu/objects.js"></script>
-  <script src="osu/pond.js"></script>
+  <script defer src="osu/physics.js"></script>
+  <script defer src="osu/colors.js"></script>
+  <script defer src="osu/viewer.js"></script>
+  <script defer src="osu/pond.js"></script>
 </body>
 </html>

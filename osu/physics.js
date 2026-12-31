@@ -187,8 +187,8 @@ function makeWorldCollider(local) {
   };
 }
 
-function makeBody(object, pose) {
-  const scale = pose.scale;
+function pondBodyGeometry(object, scale) {
+  if (object._pondGeometry && object._pondGeometry.scale === scale) return object._pondGeometry;
   const pickColliders = buildColliders(object).map((collider) => {
     if (collider.kind === "circle") {
       return { kind: "circle", x: collider.x * scale, y: collider.y * scale, r: collider.r * scale };
@@ -223,8 +223,28 @@ function makeBody(object, pose) {
       inertia += area * ((length * length) / 12 + collider.r * collider.r + mx * mx + my * my);
     }
   }
-  mass = Math.max(mass, 1);
-  inertia = Math.max(inertia, 1);
+  const geometry = {
+    scale,
+    pickColliders,
+    hull,
+    convex,
+    colliders,
+    mass: Math.max(mass, 1),
+    inertia: Math.max(inertia, 1),
+  };
+  object._pondGeometry = geometry;
+  return geometry;
+}
+
+function makeBody(object, pose) {
+  const scale = pose.scale;
+  const geometry = pondBodyGeometry(object, scale);
+  const pickColliders = geometry.pickColliders;
+  const hull = geometry.hull;
+  const convex = geometry.convex;
+  const colliders = geometry.colliders;
+  const mass = geometry.mass;
+  const inertia = geometry.inertia;
   const body = {
     object,
     color: pose.color,

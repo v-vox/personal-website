@@ -3,11 +3,16 @@ body.osu {
 }
 body.osu canvas {
   position: fixed;
-  inset: 0;
-  width: 100vw;
-  height: 100vh;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
   display: block;
   touch-action: none;
+  pointer-events: none;
+}
+body.osu canvas.pond-ready {
+  pointer-events: auto;
 }
 body.osu canvas.dragging { cursor: grabbing; }
 body.osu main {
