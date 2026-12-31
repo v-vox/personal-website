@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Re-export selected pond objects from the flow DB into osu/objects.js."""
+"""Re-export saved pond objects from the flow DB into osu/objects.js."""
 
 import json
 import sys
@@ -11,15 +11,17 @@ FLOW_POND = WEBSITE.parent / "flow" / "pond"
 OUT = ROOT / "objects.js"
 
 sys.path.insert(0, str(FLOW_POND))
-from export_objects import pond_objects
+from export_objects import all_pond_objects
 
 
 def main():
-    objects = [obj for obj in pond_objects() if obj.get("selected")]
+    objects = all_pond_objects()
     OUT.write_text("window.OSU_OBJECTS = " + json.dumps(objects) + ";\n")
-    print(f"wrote {len(objects)} objects to {OUT}")
+    selected = sum(1 for obj in objects if obj.get("selected"))
+    print(f"wrote {len(objects)} objects ({selected} selected) to {OUT}")
     for obj in objects:
-        print(f"  {obj['id']}: {obj['title']} [{obj['version']}] {obj['stamp']}")
+        mark = " selected" if obj.get("selected") else ""
+        print(f"  {obj['id']}: {obj['title']} [{obj['version']}] {obj['stamp']}{mark}")
 
 
 if __name__ == "__main__":

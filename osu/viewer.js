@@ -1,5 +1,6 @@
 const CLICK_MS = 300;
 const CLICK_SLOP = 8;
+const nestPad = 5;
 
 function shadeColor(hex, index) {
   const value = hex.replace("#", "");
@@ -99,7 +100,6 @@ function shapeExtent(object) {
 }
 
 function rasterizeShape(object, scale, angle, cell) {
-  const nestPad = 8;
   const radius = objectRadius(object) * scale + cell * 0.6 + nestPad;
   const extent = shapeExtent(object) * scale + radius + cell;
   const grid = makeBitGrid(Math.ceil((extent * 2) / cell), Math.ceil((extent * 2) / cell));
