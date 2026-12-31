@@ -389,7 +389,18 @@ function bindPond(canvas, bodies, tip, getPoint) {
   let drag = null;
   let press = null;
 
+  let tipTimer = null;
+
+
+  let tipBody = null;
+  const TIP_DELAY_MS = 400;
+
   function hideTip() {
+    if (tipTimer) {
+      clearTimeout(tipTimer);
+      tipTimer = null;
+    }
+    tipBody = null;
     tip.hidden = true;
   }
 
@@ -425,11 +436,30 @@ function bindPond(canvas, bodies, tip, getPoint) {
     if (!press && !drag) {
       const body = pickBody(bodies, point.x, point.y);
       canvas.style.cursor = body ? "pointer" : "default";
-      if (body) showTip(event, body);
-      else hideTip();
+      if (!body) {
+        hideTip();
+        return;
+      }
+      if (body === tipBody) {
+        if (!tip.hidden) showTip(event, body);
+        return;
+      }
+
+      if (tipTimer) {
+          clearTimeout(tipTimer);
+          tipTimer = null;
+      }
+
+      tip.hidden = true;
+      tipBody = body;
+      tipTimer = setTimeout(() => {
+        tipTimer = null;
+        showTip(event, body);
+      }, TIP_DELAY_MS); 
       return;
     }
     hideTip();
+  
     if (press && !drag) {
       if (Math.hypot(event.clientX - press.screenX, event.clientY - press.screenY) < CLICK_SLOP) return;
       canvas.classList.add("dragging");
