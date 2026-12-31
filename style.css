@@ -163,8 +163,3 @@ a:focus-visible { outline: 1px solid #fff; outline-offset: 6px; }
     opacity: 1;
   }
 }
-
-html.pond-restored .home nav {
-  animation: none;
-  opacity: 1;
-}

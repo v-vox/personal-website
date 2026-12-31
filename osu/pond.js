@@ -8,12 +8,10 @@ const nestMarkPad = 10;
 const fadeDelay = 90;
 const fadeMs = 580;
 const fadeStagger = 26;
-const pondCacheKey = "pond-cache";
 let objects = [];
 let lastTime = 0;
 let pond = null;
 let pondLive = false;
-let pondSettled = false;
 let lastFadeStart = 0;
 
 function viewport() {
@@ -137,76 +135,6 @@ function addPlacedBody(object, pose, colorIndex) {
   bodies.push(body);
 }
 
-function cacheSizeFits(cache) {
-  const view = viewport();
-  const tolW = Math.max(12, view.width * 0.02);
-  const tolH = Math.max(12, view.height * 0.02);
-  return Math.abs(cache.viewW - view.width) <= tolW && Math.abs(cache.viewH - view.height) <= tolH;
-}
-
-function readPondCache() {
-  try {
-    const cache = JSON.parse(sessionStorage.getItem(pondCacheKey) || "null");
-    if (!cache || cache.v !== 1 || !Array.isArray(cache.bodies) || !cache.bodies.length) return null;
-    return cache;
-  } catch (error) {
-    return null;
-  }
-}
-
-function savePondCache() {
-  if (!pondSettled || !bodies.length) return;
-  const view = viewport();
-  const world = worldSize();
-  const cache = {
-    v: 1,
-    viewW: view.width,
-    viewH: view.height,
-    worldW: world.width,
-    worldH: world.height,
-    bodies: bodies.map((body) => ({
-      id: body.object.id,
-      x: body.x,
-      y: body.y,
-      angle: body.angle,
-      vx: body.vx,
-      vy: body.vy,
-      omega: body.omega,
-      color: body.color,
-      scale: body.scale,
-    })),
-  };
-  try {
-    sessionStorage.setItem(pondCacheKey, JSON.stringify(cache));
-  } catch (error) {}
-}
-
-function restorePondCache(cache) {
-  const byId = new Map(objects.map((object) => [object.id, object]));
-  const restored = [];
-  for (const item of cache.bodies) {
-    const object = byId.get(item.id);
-    if (!object) return false;
-    const body = makeBody(object, {
-      x: item.x,
-      y: item.y,
-      angle: item.angle,
-      scale: item.scale || objectScale,
-      color: item.color,
-    });
-    body.vx = item.vx || 0;
-    body.vy = item.vy || 0;
-    body.omega = item.omega || 0;
-    body.alpha = 1;
-    body.fadeStart = null;
-    restored.push(body);
-  }
-  bodies.length = 0;
-  for (const body of restored) bodies.push(body);
-  pondSettled = true;
-  return true;
-}
-
 function restBodies() {
   for (const body of bodies) {
     body.vx = 0;
@@ -255,13 +183,10 @@ async function rebuildBodies() {
   const world = worldSize();
   bodies.length = 0;
   lastFadeStart = 0;
-  pondSettled = false;
   await nestPondObjects(objects, world.width, world.height, objectScale, nestTextOccupancy(), (index, pose) => {
     addPlacedBody(objects[index], pose, index);
   });
   settleBodies();
-  pondSettled = true;
-  savePondCache();
   startFades();
 }
 
@@ -320,13 +245,6 @@ async function finishIntro() {
   }
   pondLive = true;
   canvas.classList.add("pond-ready");
-  savePondCache();
-}
-
-function showRestoredPond() {
-  pondLive = true;
-  canvas.classList.add("pond-ready");
-  document.documentElement.classList.add("pond-restored");
 }
 
 async function startPond() {
@@ -336,18 +254,11 @@ async function startPond() {
   const objectsReady = loadObjects();
   await new Promise((resolve) => requestAnimationFrame(resolve));
   objects = await objectsReady;
-  const cache = readPondCache();
-  if (cache && cacheSizeFits(cache) && restorePondCache(cache)) {
-    showRestoredPond();
-    return;
-  }
-  document.documentElement.classList.remove("pond-restored");
   await rebuildBodies();
   await finishIntro();
 }
 
 window.addEventListener("resize", resizeCanvas);
-window.addEventListener("pagehide", savePondCache);
 if (window.visualViewport) {
   window.visualViewport.addEventListener("resize", resizeCanvas);
   window.visualViewport.addEventListener("scroll", resizeCanvas);

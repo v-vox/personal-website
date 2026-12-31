@@ -44,10 +44,3 @@
     stroke-dashoffset: 0;
   }
 }
-
-html.pond-restored .mark line,
-html.pond-restored .mark circle,
-html.pond-restored .mark path {
-  animation: none;
-  stroke-dashoffset: 0;
-}
